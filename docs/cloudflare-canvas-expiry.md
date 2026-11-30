@@ -1,0 +1,7 @@
+# Canvas response without expires_in
+
+Canvas's official token serializer includes `expires_in` only when the access token has an expiration and the developer key enables automatic expiration. It also includes a replacement `refresh_token` only when one is available. Source: [Instructure Canvas OAuth token serializer](https://github.com/instructure/canvas-lms/blob/master/lib/canvas/oauth/token.rb#L132-L136), checked2026-11-04.
+
+Configured refresh therefore accepts a missing `expires_in` and schedules a conservative local refresh/revalidation horizon3600seconds after request start, consistent with the legacy `src/canvas/auth.ts` fallback. This horizon is stored in the existing `canvasExpiresAt` field; it is not a claim that Canvas itself expires the token at that time. Request duration consumes that horizon rather than extending it. Dispatch-time validity checks remain in force.
+
+The fallback applies only when the response has no `expires_in` property. Present null, zero, negative, fractional, nonnumeric or greater-than86400 values still fail. Missing replacement refresh tokens retain the existing grant. Missing expiry never relaxes profile/account identity checks, journal ownership, separate Notion credentials, durable refreshing state, encryption, or uncertain-response fencing. Tests use only fake tokens and injected transports; no additional live refresh is performed by this change.

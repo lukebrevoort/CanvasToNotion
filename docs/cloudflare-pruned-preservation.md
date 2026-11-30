@@ -1,0 +1,15 @@
+# Opaque pruned_at compatibility
+
+This change preserves an existing nullable TEXT `assignments.pruned_at` column. It does not decide whether a marked row should be skipped, recreated, restored, or removed from pending work. Pruning provenance remains required before those behaviors can be implemented.
+
+Canonical document V1 remains the exact legacy format with 27 assignment fields. A schema containing the known optional nullable TEXT column exports document V2 with `pruned_at` appended as field28, including null, exact empty string, and original timestamp text without parsing or normalization. All other six-table rows and sequence values retain their previous encoding. Export only reads schema/data: it never adds a column or rewrites a row. Unknown extra columns, non-TEXT/nonnullable/defaulted marker definitions, invalid marker values, and document/target schema mismatches fail closed.
+
+Import requires an empty, already-created matching schema and compares its full reexport to the input. No automatic downgrade or silent column omission exists. Private provisioning validates the entire canonical document before its one-use claim, then explicitly creates the matching empty target. `createStore(..., {prunedAt:true})` is opt-in for a fresh V2 target; ordinary legacy callers are unchanged. Existing tables without the requested column are not migrated by this option. Configured runtime continues to use `existingOnly`.
+
+Transfer document version is independent of provisioning manifest and import receipt versions. A V1 provisioning manifest may carry a canonical V2 document. Import receipts remain V1 and pin the exact document digest; status and initialized-state readback discover the exact target schema and rehash V2 contents, including markers.
+
+Observation upserts use their existing explicit column lists and never set or clear `pruned_at`. Normal observed fields and normal observation timestamps retain their prior behavior. Marker values and unrelated existing timestamps are not normalized.
+
+Before configured course, coverage, or assignment work, the runtime checks all pending assignments in the observed course scope. Any non-null marker blocks the run before its first Notion effect, preserving pending work. The assignment projector independently refuses any non-null marker (including malformed non-string values) before a provider request. This is an explicit unresolved-provenance blocker, not a skip policy or successful completion. Unmarked rows retain previous behavior; marked rows outside current pending/observed scope are merely preserved.
+
+Tests use only synthetic SQLite data, fake credentials/transports, and local workerd with outbound disabled. They cover legacy and V2 roundtrip, unchanged original rows/timestamps, marker-preserving observations, wrong schema/version rejection, zero-request projection refusal, restart refusal, and private V2 schema creation/status across restart. No live migration, credential access, production deployment, or eligibility decision is implied.

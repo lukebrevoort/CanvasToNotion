@@ -349,7 +349,7 @@ function matchesRequest(expected: unknown, observed: unknown, fieldPath = ""): b
  * Compare only that demonstrated normalization; never normalize destinations,
  * encoded paths, fragments, parameter order, duplicate keys or malformed UTF-8.
  */
-function equivalentRichTextUrl(expected: string, observed: string): boolean {
+export function equivalentRichTextUrl(expected: string, observed: string): boolean {
   if (expected === observed) return true;
   const parts = (value: string) => {
     const url = new URL(value);
