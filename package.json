@@ -32,5 +32,11 @@
     "miniflare": "^4.20260730.0",
     "tsx": "^4.20.0",
     "typescript": "^5.9.0"
+  },
+  "overrides": {
+    "miniflare": {
+      "undici": "7.30.1",
+      "sharp": "0.35.6"
+    }
   }
 }
