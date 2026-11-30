@@ -44,7 +44,7 @@ export interface CanvasSubmission {
   grade?: string | null;
   attempt?: number | null;
   late?: boolean;
-  excused?: boolean;
+  excused?: boolean | null;
   missing?: boolean;
   points_deducted?: number | null;
 }

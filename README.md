@@ -5,7 +5,21 @@ change is snapshotted locally (SQLite), and Notion is kept as a rich, readable
 projection — real page bodies, protected notes sections, and per-assignment
 activity logs.
 
-## Architecture
+## Cloudflare Worker
+
+The [configured Worker](src/cloudflare/configured-worker.ts) runs the sync
+with a SQLite-backed Durable Object and projects Canvas assignments into Notion.
+The [configured runtime guide](docs/cloudflare-configured-integration.md)
+describes the bindings and local verification. This repository does not
+contain production credentials or provisioning inputs. The included Wrangler
+configuration is for a dummy Worker, not a production deployment.
+
+Transient Canvas reads get at most one bounded retry. Authorization failures
+such as HTTP 401 and 403 are surfaced rather than retried. Run `npm run typecheck`
+and `npm test` to verify the Worker and Node implementations without connecting
+to a live Canvas or Notion account.
+
+## Node architecture
 
 ```
 Canvas ──→ SQLite (canonical mirror + snapshots) ──→ Notion (projection)
@@ -17,7 +31,7 @@ Canvas ──→ SQLite (canonical mirror + snapshots) ──→ Notion (project
 - **Language**: TypeScript (Node ≥22). Official `@notionhq/client` v5.
 - **Canvas auth** (swappable backends, in priority order):
   1. `CANVAS_TOKEN` — personal access token (Account → Settings → + New Access Token)
-  2. Mobile-QR OAuth — `npm run auth:qr "<decoded QR URL>"` (for schools that disable tokens); refreshes itself forever
+  2. Mobile-QR OAuth — `npm run auth:qr "<decoded QR URL>"` (for schools that disable tokens); depends on Canvas continuing to authorize refreshes
 - **Storage**: `data/cantn.sqlite` — courses, assignments, submission state, and
   an append-only `snapshots` table capturing every observed change.
 - **Notion layout**: `🎓 Canvas HQ` page → `Assignments` + `Courses` databases,
