@@ -54,19 +54,20 @@ export async function retrieveConfiguredPage(provider:Provider,profile:RuntimePr
  * A caller must capture pre-write evidence and compare it to post-write evidence.
  * User edits can race reads; a difference blocks acknowledgment, not overwrite. */
 async function readEvidence(provider:Provider,profile:RuntimeProfile,
-  scope:{kind:'assignment'|'course';canvasId:number;pageId:string}, expectedProperties?:Record<string,unknown>, expectedBody?:{details?:readonly unknown[];activity?:RevisionActivity}):Promise<ConfiguredPageEvidence>{
+  scope:{kind:'assignment'|'course';canvasId:number;pageId:string}, expectedProperties?:Record<string,unknown>, expectedBody?:{details?:readonly unknown[];activity?:RevisionActivity}){
   assertRuntimeProfile(profile);
   const requestsBefore=provider.state().used;
   if(provider.profileFingerprint!==profile.fingerprint||!Number.isSafeInteger(scope.canvasId)||scope.canvasId<1||!['assignment','course'].includes(scope.kind))fail();
   const raw=await retrieveConfiguredPage(provider,profile,scope);
   if(expectedProperties!==undefined&&!subset(raw.properties,expectedProperties))fail();
-  let total=0;
+  let total=0,rootReadRequests=0;
   const seen=new Set<string>();
   async function children(parentId:string,depth:number):Promise<ObjectValue[]>{
     if(depth>8)fail();
     const blocks:ObjectValue[]=[],cursors=new Set<string>();let cursor:string|undefined;
     for(let pages=0;pages<20;pages++){
       const response=await provider.client.blocks.children.list({block_id:parentId,page_size:100,...(cursor?{start_cursor:cursor}:{})});
+      if(depth===0)rootReadRequests++;
       if(!object(response)||!Array.isArray(response.results))fail();
       for(const block of response.results){
         if(!object(block)||block.object!=='block'||typeof block.type!=='string'||typeof block.has_children!=='boolean'||block.archived!==false||block.in_trash!==false||!object(block.parent))fail();
@@ -99,12 +100,15 @@ async function readEvidence(provider:Provider,profile:RuntimeProfile,
     if(matches.length!==1||!activityBlocks.includes(matches[0]!)||matches[0]!.type!=='paragraph'||matches[0]!.has_children||text(matches[0]!)!==expectedBody.activity.text)fail();
   }
   const detailIndex=blocks.findIndex(b=>b.type==='heading_2'&&text(b)===DETAILS_HEADING);
+  const hasDetails=detailIndex>=0&&detailIndex<notes[0]!;
+  const detailsAnchor=blocks[(hasDetails?detailIndex:notes[0]??0)-1];
+  const detailsAfter=detailsAnchor?notionId(detailsAnchor.id):undefined;
   const result={pageId:notionId(raw.id),canvasId:scope.canvasId,profileFingerprint:profile.fingerprint,
     frozen:scope.kind==='assignment'?raw.properties['Do Not Sync'].checkbox:false,
     propertiesDigest:await digest(raw.properties),humanPropertiesDigest:await digest(scope.kind==='assignment'?['Hidden','In Progress'].map(k=>[k,raw.properties[k].checkbox]):[]),blocksDigest:await digest(blocks),protectedNotesDigest:await digest(notesBlocks),
     historicalActivity:Object.freeze(await Promise.all(activityBlocks.map(b=>digest(b)))),rootIds:Object.freeze(blocks.map(b=>notionId(b.id))),
-    detailsIds:Object.freeze(detailIndex>=0&&detailIndex<notes[0]!?blocks.slice(detailIndex,notes[0]).map(b=>notionId(b.id)):[]),readRequests:provider.state().used-requestsBefore};
-  provider.assertOperationComplete();return Object.freeze(result);
+    detailsIds:Object.freeze(hasDetails?blocks.slice(detailIndex,notes[0]).map(b=>notionId(b.id)):[]),readRequests:provider.state().used-requestsBefore};
+  provider.assertOperationComplete();return {evidence:Object.freeze(result),detailsAfter,rootReadRequests};
 }
 /** Existing history must remain an identical prefix; newly appended Activity is
  * verified separately against the exact pending revision by the runner. */
@@ -118,6 +122,12 @@ export function assertPreservedHumanContent(provider:Provider,before:ConfiguredP
  * when a caller catches this exception; no subsequent receipt may be accepted. */
 export async function readConfiguredPageEvidence(provider:Provider,profile:RuntimeProfile,
   scope:{kind:'assignment'|'course';canvasId:number;pageId:string},expectedProperties?:Record<string,unknown>, expectedBody?:{details?:readonly unknown[];activity?:RevisionActivity}):Promise<ConfiguredPageEvidence>{
+  return (await readConfiguredPage(provider,profile,scope,expectedProperties,expectedBody)).evidence;
+}
+
+/** Return Details planning inputs separately from the digested evidence. */
+export async function readConfiguredPage(provider:Provider,profile:RuntimeProfile,
+  scope:{kind:'assignment'|'course';canvasId:number;pageId:string},expectedProperties?:Record<string,unknown>,expectedBody?:{details?:readonly unknown[];activity?:RevisionActivity}){
   try{return await readEvidence(provider,profile,scope,expectedProperties,expectedBody);}
   catch{provider.rejectVerification();return fail();}
 }

@@ -4,9 +4,10 @@
 import type { Client } from '@notionhq/client';
 import type { AssignmentRow, PendingProjection } from '../store/core.js';
 import { assignmentProperties } from '../notion/projector-core.js';
-import { detailsBlocks, replaceDetailsSection } from '../notion/blocks.js';
+import { detailsAppendBatches, detailsAppendPosition, detailsBlocks, replaceDetailsSection } from '../notion/blocks.js';
 import { projectionActivity, ensureRevisionActivity } from '../notion/activity.js';
-import { readConfiguredPageEvidence, assertPreservedHumanContent, retrieveConfiguredPage } from './provider-readback.js';
+import { readConfiguredPage, readConfiguredPageEvidence, assertPreservedHumanContent, retrieveConfiguredPage } from './provider-readback.js';
+import { assertConfiguredNotionAppendFits } from './provider-notion-core.js';
 import { assertRuntimeProfile, notionId, type RuntimeProfile } from './runtime-profile.js';
 import type { createNotionProvider } from './providers.js';
 import {notionProjectionDate} from './notion-projection-date.js';
@@ -131,18 +132,36 @@ export async function projectConfiguredAssignment(provider:Provider,profile:Runt
     if(pending.assignment_id!==row.canvas_id||![0,1].includes(pending.is_new)||![0,1].includes(pending.force_details))fail();
     const changedFields=JSON.parse(pending.changed_fields) as string[];
     const activity=projectionActivity({assignmentId:row.canvas_id,revision:pending.revision,isNew:!!pending.is_new,changedFields});
+    const lookupStart=provider.state().used;
     const existing=await unique(provider,profile,'assignment',row.canvas_id);
-    const before=existing?await readConfiguredPageEvidence(provider,profile,{kind:'assignment',canvasId:row.canvas_id,pageId:existing}):null;
+    const identityRequests=provider.state().used-lookupStart;
+    const observed=existing?await readConfiguredPage(provider,profile,{kind:'assignment',canvasId:row.canvas_id,pageId:existing}):null;
+    const before=observed?.evidence;
     if(before?.frozen){provider.assertOperationComplete();return {pageId:before.pageId,pushed:false,evidence:before};}
     await destination(provider,profile,'assignment');
     const {props,details}=configuredAssignmentExpectation(profile,{row,pending,coursePageId,courseLabel});
-    // Refuse a known impossible operation before the first mutation. Include
-    // old-block deletes, append batches, fresh freeze/Activity checks, full tree
-    // readback and identity verification. Unexpected pagination still fails shut.
-    const rootPages=Math.ceil(((before?.rootIds.length??2)+details.length+2)/100);
-    const required=2+(existing?0:1)+rootPages+Math.ceil(details.length/90)+(before?.detailsIds.length??0)+
-      (activity?3+2*rootPages:0)+(before?.readRequests??2)+rootPages+2;
-    if(details.length>400||provider.remainingRequests()<required)fail();
+    if(details.length>400)fail();
+    const batches=detailsAppendBatches(details);
+    // Later batches follow a returned block UUID. Every normalized UUID takes
+    // the same space in the serialized position, even before its value is known.
+    const batchAnchor='00000000-0000-0000-0000-000000000000';
+    for(const [index,children] of batches.entries()){
+      assertConfiguredNotionAppendFits(children,detailsAppendPosition(index===0?observed?.detailsAfter:batchAnchor));
+    }
+
+    // Reserve requests for the whole operation, including a root readback for
+    // every partial append response. Extra provider pagination still fails shut.
+    const priorRootPages=observed?.rootReadRequests??1;
+    const rootPages=Math.max(priorRootPages,Math.ceil(((before?.rootIds.length??2)+details.length+2)/100));
+    const detailsWrites=batches.length+(before?.detailsIds.length??0)+(existing?0:1);
+    const activityRequests=activity?3+2*rootPages:0;
+    const priorReadback=before?.readRequests??2;
+    const fullReadback=priorReadback-priorRootPages+rootPages;
+    const remainingReads=priorRootPages+batches.length*rootPages+fullReadback+identityRequests;
+    // Keep the previous reservation as a floor when it allows more headroom.
+    const previousReadReserve=2*rootPages+priorReadback+2;
+    const required=2+detailsWrites+activityRequests+Math.max(remainingReads,previousReadReserve);
+    if(provider.remainingRequests()<required)fail();
     const response=existing?await provider.client.pages.update({page_id:existing,properties:props}):await provider.client.pages.create({parent:{database_id:profile.assignmentsDbId},properties:props});
     const pageId=notionId(response.id),client=bodyClient(provider,profile,row.canvas_id,pageId,before?.rootIds??[],before?.detailsIds??[]);
     // A create response containing a UUID is not authority to edit that page's

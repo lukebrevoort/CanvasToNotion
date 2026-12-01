@@ -3,6 +3,7 @@ import type {RuntimeProfile} from '../../src/cloudflare/runtime-profile.js';
 const id=(n:number)=>`00000000-0000-4000-8000-${String(n).padStart(12,'0')}`;
 export function configuredHttp(profile:RuntimeProfile,mode='normal'){
  let seq=100;const pages:Record<string,any>={},blocks:Record<string,any[]>={},calls:{path:string;method:string}[]=[];
+ let description='<p>Example</p>';
  const props=(p:any)=>Object.fromEntries(Object.entries(p).map(([k,v]:any)=>[k,{...v,type:Object.keys(v)[0]}]));
  const fetch:typeof globalThis.fetch=async(input,init)=>{
   const u=new URL(String(input)),method=init?.method??'GET',body=init?.body?JSON.parse(String(init.body)):null;calls.push({path:u.pathname,method});
@@ -16,7 +17,7 @@ export function configuredHttp(profile:RuntimeProfile,mode='normal'){
     if(mode==='denied-canvas-groups')return new Response('private denied body',{status:403});
     return Response.json([]);
    }
-   return Response.json([{id:42,course_id:7,name:['changes','malformed-freeze'].includes(mode)&&Object.values(pages).some(p=>p.properties.AssignmentID)?'Changed assignment':'Assignment',description:'<p>Example</p>',submission_types:['online_text_entry'],submission:{assignment_id:42,user_id:123,workflow_state:'submitted',score:null,grade:null}}]);
+   return Response.json([{id:42,course_id:7,name:['changes','malformed-freeze','partial-details'].includes(mode)&&Object.values(pages).some(p=>p.properties.AssignmentID)?'Changed assignment':'Assignment',description,submission_types:['online_text_entry'],submission:{assignment_id:42,user_id:123,workflow_state:'submitted',score:null,grade:null}}]);
   }
   if(u.origin!=='https://api.notion.com')throw Error('Wrong origin');
   const list=(results:any[])=>({results,has_more:false,next_cursor:null});
@@ -30,13 +31,19 @@ export function configuredHttp(profile:RuntimeProfile,mode='normal'){
   if(u.pathname.startsWith('/v1/pages/')){const p=pages[u.pathname.split('/').at(-1)!];if(method==='PATCH'){Object.assign(p.properties,props(body.properties));if(mode==='malformed-freeze'&&p.properties.AssignmentID)p.corruptNextRead=true;}else if(p.corruptNextRead){delete p.corruptNextRead;const malformed=structuredClone(p);delete malformed.properties['Do Not Sync'].checkbox;return Response.json(malformed);}return Response.json(p);}
   if(u.pathname.endsWith('/children')){
    const pageId=u.pathname.split('/').at(-2)!;
-   if(method==='GET')return Response.json(list(blocks[pageId]!));
+   if(method==='GET'){
+    const start=Number(u.searchParams.get('start_cursor')??0),end=start+Number(u.searchParams.get('page_size')??100);
+    const all=blocks[pageId]!,hasMore=end<all.length;
+    return Response.json({results:all.slice(start,end),has_more:hasMore,next_cursor:hasMore?String(end):null});
+   }
    const created=body.children.map((b:any)=>({...b,id:id(seq++),has_children:false,archived:false,in_trash:false,parent:{type:'page_id',page_id:pageId}}));
    const at=body.position?.type==='start'?0:body.position?.type==='after_block'?blocks[pageId]!.findIndex(b=>b.id===body.position.after_block.id)+1:blocks[pageId]!.length;
-   blocks[pageId]!.splice(at,0,...created);return Response.json(list(created));
+   blocks[pageId]!.splice(at,0,...created);
+   if(mode==='partial-details'&&body.position)return Response.json({results:created.slice(0,1),has_more:true,next_cursor:'append-remainder'});
+   return Response.json(list(created));
   }
   if(method==='DELETE'){const blockId=u.pathname.split('/').at(-1)!;for(const children of Object.values(blocks)){const at=children.findIndex(b=>b.id===blockId);if(at>=0)children.splice(at,1);}return Response.json({id:blockId});}
   throw Error('Unexpected fake route');
  };
-return {fetch,pages,blocks,calls};
+return {fetch,pages,blocks,calls,setDescription:(html:string)=>{description=html;}};
 }
