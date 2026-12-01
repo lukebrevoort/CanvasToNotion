@@ -228,6 +228,16 @@ export function activityBlock(entry: string): Block {
   return { object: "block", type: "paragraph", paragraph: { rich_text: richText(entry) } };
 }
 
+export function detailsAppendBatches(details: Block[]): Block[][] {
+  const batches: Block[][] = [];
+  for (let i = 0; i < details.length; i += 90) batches.push(details.slice(i, i + 90));
+  return batches;
+}
+
+export function detailsAppendPosition(after: string | undefined) {
+  return after ? { type: "after_block" as const, after_block: { id: after } } : { type: "start" as const };
+}
+
 /**
  * Replace only the Details section. Notes (including nested children), Activity,
  * and unrecognized content keep their original block IDs and are never copied.
@@ -287,12 +297,11 @@ export async function replaceDetailsSection(
   const oldDetails = detailsIndex >= 0 ? results.slice(detailsIndex, boundary) : [];
 
   let after = results[insertIndex - 1]?.id;
-  for (let i = 0; i < newDetails.length; i += 90) {
-    const children = newDetails.slice(i, i + 90);
+  for (const children of detailsAppendBatches(newDetails)) {
     const appended = await client.blocks.children.append({
       block_id: pageId,
       children: children as any,
-      position: after ? { type: "after_block", after_block: { id: after } } : { type: "start" },
+      position: detailsAppendPosition(after),
     });
     let created: { id: string }[] = appended.results;
     const knownIds = new Set(results.map(b => b.id));

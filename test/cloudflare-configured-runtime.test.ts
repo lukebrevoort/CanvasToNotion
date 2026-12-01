@@ -9,7 +9,7 @@ import {ConfiguredCredentialOwner} from '../src/cloudflare/configured-auth.js';
 import {ConfiguredSyncRuntime} from '../src/cloudflare/configured-runtime.js';
 import type {DurableSqlStorage} from '../src/cloudflare/sqlite-storage.js';
 const id=(n:number)=>`00000000-0000-4000-8000-${String(n).padStart(12,'0')}`;
-async function fixture(mode='normal'){
+async function fixture(mode='normal',options={requestBudget:50}){
  const db=new Database(':memory:');let now=Date.parse('2026-11-04T00:00:00Z'),fault=false;
  const deps={now:()=>new Date(now).toISOString(),randomUUID:()=>crypto.randomUUID()};createStore(db,deps);
  const storage:DurableSqlStorage={sql:{exec(q,...v){if(q.includes('CREATE TABLE')&&q.trim().split(';').filter(Boolean).length>1){db.exec(q);return {toArray:()=>[]};}const s=db.prepare(q);const r=s.reader?s.all(...v):(s.run(...v),[]);return {toArray:()=>r as any};}},transactionSync:f=>db.transaction(()=>{const result=f();if(mode==='rollback-final'&&(db.prepare('SELECT status FROM sync_runs ORDER BY id DESC LIMIT 1').get() as any)?.status==='ok')throw Error('Final transaction rollback');return result;})(),sync:async()=>{if(fault)throw Error('Lost sync');}};
@@ -17,12 +17,12 @@ async function fixture(mode='normal'){
  const transferred=await exportCanonicalState(db,profile);await new CanonicalStateImporter(storage,profile).import(transferred.document,transferred.digest);
  const key=await crypto.subtle.importKey('raw',new Uint8Array(32).fill(7),'AES-GCM',false,['encrypt','decrypt']);
  const auth=new ConfiguredCredentialOwner(storage,profile,key,'v1');await auth.initialize({canvasAccessToken:'fake-canvas',canvasRefreshToken:'fake-refresh',canvasClientId:'fake-client',canvasClientSecret:'fake-secret',canvasExpiresAt:mode==='refresh'?now:now+86400000,notionAccessToken:'fake-notion'});
- const {fetch,pages,blocks,calls}=configuredHttp(profile,mode);
+ const {fetch,pages,blocks,calls,setDescription}=configuredHttp(profile,mode);
  if(mode==='import-drift')db.prepare('INSERT INTO meta(key,value) VALUES(?,?)').run('changed-after-import','value');
- const owner=()=>new ConfiguredSyncRuntime(storage,profile,deps,auth,{fetch,requestBudget:50,operationTimeoutMs:20000},()=>now);
+ const owner=()=>new ConfiguredSyncRuntime(storage,profile,deps,auth,{fetch,requestBudget:options.requestBudget,operationTimeoutMs:20000,maxResponseBytes:1048576},()=>now);
  let runtime=owner();await runtime.initialize(transferred.digest,'CF_test_containment');
  const advance=async()=>{const state=await runtime.inspect();now=state.wake!.dueAt;await runtime.alarm({setAlarm:async()=>{}});};
- return {db,pages,blocks,calls,advance,owner,get runtime(){return runtime;},restart:()=>{runtime=owner();},setFault:()=>{fault=true;}};
+ return {db,pages,blocks,calls,advance,owner,setDescription,get runtime(){return runtime;},restart:()=>{runtime=owner();},setFault:()=>{fault=true;}};
 }
 test('private initial arm verifies exact import and ready state without provider calls',async()=>{
  const f=await fixture();try{
@@ -95,14 +95,68 @@ test('canonical drift after captured coverage blocks mutation and final success'
  }finally{f.db.close();}
 });
 
-test('known oversized Details replacement refuses all writes before exceeding its bounded operation',async()=>{
+test('Details replacement with too many requests leaves the existing page intact',async()=>{
  const f=await fixture('changes');try{
   while((await f.runtime.inspect()).state.stage!=='next-cycle')await f.advance();
   const page=Object.values(f.pages).find(p=>p.properties.AssignmentID)!;
   const template=f.blocks[page.id]!.find(b=>b.type==='paragraph')!;
   f.blocks[page.id]!.splice(1,0,...Array.from({length:45},(_,i)=>({...structuredClone(template),id:id(800+i)})));
   await f.advance();while((await f.runtime.inspect()).state.stage!=='assignment')await f.advance();
-  const count=f.calls.length;await assert.rejects(f.advance());assert.equal(f.calls.slice(count).filter(c=>['PATCH','DELETE'].includes(c.method)||c.path==='/v1/pages').length,0);
+  await assertAssignmentRejectedWithoutWrites(f);
+ }finally{f.db.close();}
+});
+
+async function assertAssignmentRejectedWithoutWrites(f:Awaited<ReturnType<typeof fixture>>){
+ const before=structuredClone({pages:f.pages,blocks:f.blocks});
+ const count=f.calls.length;
+ await assert.rejects(f.advance());
+ assert.deepEqual(f.calls.slice(count).filter(c=>['PATCH','DELETE'].includes(c.method)||c.path==='/v1/pages'),[]);
+ assert.deepEqual({pages:f.pages,blocks:f.blocks},before);
+ assert.equal((f.db.prepare('SELECT count(*) n FROM pending_assignment_projections').get() as any).n,1);
+}
+
+test('serialized Details over the transport limit prevent assignment page creation',async()=>{
+ const f=await fixture();try{
+  f.setDescription(`<p>${'a'.repeat(1900)}</p>`.repeat(40));
+  while((await f.runtime.inspect()).state.stage!=='assignment')await f.advance();
+  await assertAssignmentRejectedWithoutWrites(f);
+ }finally{f.db.close();}
+});
+
+test('UTF-8 and JSON escaping in a later Details batch prevent assignment page edits',async()=>{
+ const f=await fixture('changes');try{
+  while((await f.runtime.inspect()).state.stage!=='next-cycle')await f.advance();
+  // Only the tail batch is oversized. Its text fits in fewer than 65,536
+  // UTF-16 code units, so a character-count preflight would miss it.
+  const tail='😀&quot;\\'.repeat(450);
+  f.setDescription('<p>Short</p>'.repeat(84)+`<p><strong>${tail}</strong>${tail}<i>${tail}</i>${tail}</p>`.repeat(6));
+  await f.advance();while((await f.runtime.inspect()).state.stage!=='assignment')await f.advance();
+  await assertAssignmentRejectedWithoutWrites(f);
+ }finally{f.db.close();}
+});
+
+for(const enough of [false,true])test(`two paginated Details readbacks ${enough?'fit exactly':'exceed the budget by one request'}`,async()=>{
+ const options={requestBudget:50};
+ const f=await fixture('partial-details',options);try{
+  while((await f.runtime.inspect()).state.stage!=='next-cycle')await f.advance();
+  const page=Object.values(f.pages).find(p=>p.properties.AssignmentID)!;
+  const roots=f.blocks[page.id]!;
+  const deleteCount=roots.length-2; // A new assignment ends with the two Notes blocks.
+  const note=roots.at(-1)!;
+  roots.push(...Array.from({length:100-roots.length},(_,i)=>({...structuredClone(note),id:id(800+i)})));
+  f.setDescription('<p>Short</p>'.repeat(90));
+  await f.advance();while((await f.runtime.inspect()).state.stage!=='assignment')await f.advance();
+  // Discovery (4), property write and freeze read (2), initial list (1),
+  // Details appends and their two-page readbacks (6), Activity (7),
+  // final page and root readback (3), and final identity query (1).
+  const expectedRequests=24+deleteCount;
+  options.requestBudget=expectedRequests-(enough?0:1);
+  f.restart();
+  if(!enough){await assertAssignmentRejectedWithoutWrites(f);return;}
+  const count=f.calls.length;
+  await f.advance();
+  assert.equal(f.calls.length-count,expectedRequests);
+  assert.equal((await f.runtime.inspect()).state.stage,'finalization');
  }finally{f.db.close();}
 });
 test('successor alarm rejection can be repaired by the same owner without replay',async()=>{

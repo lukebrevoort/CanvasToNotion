@@ -1,4 +1,4 @@
-import { BoundedJsonTransport } from "./transport-core.js";
+import { BoundedJsonTransport, serializeBoundedRequestBody } from "./transport-core.js";
 import { NOTION_API_VERSION, notionId } from "./runtime-profile.js";
 
 /** Only the HTTP methods used by projector-core/activity/blocks, not a full SDK.
@@ -92,6 +92,26 @@ function pagination(a: Args): Args {
   const c = cursor(a.start_cursor), n = pageSize(a.page_size);
   return { ...(c === undefined ? {} : { start_cursor: c }), ...(n === undefined ? {} : { page_size: n }) };
 }
+function appendBody(a: Args): Args {
+  if (!Array.isArray(a.children) || a.children.length < 1 || a.children.length > 100) return invalid();
+  references(a.children);
+  if (a.position === undefined) return { children: a.children };
+  if (!object(a.position)) return invalid();
+  if (a.position.type === "start") {
+    args(a.position, ["type"]);
+    return { children: a.children, position: { type: "start" } };
+  }
+  const p = args(a.position, ["type", "after_block"]);
+  if (p.type !== "after_block") return invalid();
+  const anchor = id(args(p.after_block, ["id"]).id);
+  return { children: a.children, position: { type: "after_block", after_block: { id: anchor } } };
+}
+
+export function assertConfiguredNotionAppendFits(children: unknown[], position: unknown): void {
+  const payload = args({ children, position }, ["children", "position"]);
+  if (serializeBoundedRequestBody(appendBody(payload)) === undefined) invalid();
+}
+
 export function createConfiguredNotionClientCore(transport: BoundedJsonTransport, destinations: { dataSources: readonly string[]; databases: readonly string[] }) {
   let uncertain = false;
   async function request(path: string, method: "GET" | "POST" | "PATCH" | "DELETE", body: unknown, shape: "page" | "list" | "block", expectedId?: string) {
@@ -145,14 +165,7 @@ export function createConfiguredNotionClientCore(transport: BoundedJsonTransport
         },
         append: async (input: Args) => {
           const a = args(input, ["block_id", "children"], ["position"]);
-          if (!Array.isArray(a.children) || a.children.length < 1 || a.children.length > 100) return invalid();
-          references(a.children);
-          if (a.position !== undefined) {
-            if (!object(a.position)) return invalid();
-            if (a.position.type === "start") args(a.position, ["type"]);
-            else { const p = args(a.position, ["type", "after_block"]); if (p.type !== "after_block") return invalid(); id(args(p.after_block, ["id"]).id); }
-          }
-          return request(`blocks/${id(a.block_id)}/children`, "PATCH", { children: a.children, ...(a.position === undefined ? {} : { position: a.position }) }, "list");
+          return request(`blocks/${id(a.block_id)}/children`, "PATCH", appendBody(a), "list");
         },
       },
     },

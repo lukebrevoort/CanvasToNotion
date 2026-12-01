@@ -40,6 +40,11 @@ const retryDelay = (header: string | null): number | null => {
 };
 const failure = (code: TransportErrorCode, kind: OperationKind | null = null, status?: number) => new SyntheticTransportError(code, kind, status);
 
+export function serializeBoundedRequestBody(json: unknown): string | undefined {
+  const body = JSON.stringify(json);
+  return body !== undefined && new TextEncoder().encode(body).byteLength <= 65_536 ? body : undefined;
+}
+
 export class BoundedJsonTransport {
   private readonly origin: string;
   private readonly notion: boolean;
@@ -134,8 +139,8 @@ export class BoundedJsonTransport {
     let body: string | undefined;
     try {
       if (request.json !== undefined) {
-        body = JSON.stringify(request.json);
-        if (body === undefined || new TextEncoder().encode(body).byteLength > 65_536) throw this.recordFailure("invalid");
+        body = serializeBoundedRequestBody(request.json);
+        if (body === undefined) throw this.recordFailure("invalid");
       }
     } catch { throw this.recordFailure("invalid", kind); }
     const signal = request.signal;

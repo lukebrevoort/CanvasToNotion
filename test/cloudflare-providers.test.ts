@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createRuntimeProfile, assertRuntimeProfile, notionId } from '../src/cloudflare/runtime-profile.js';
 import { createCanvasProvider, createNotionProvider } from '../src/cloudflare/providers.js';
+import { assertConfiguredNotionAppendFits } from '../src/cloudflare/provider-notion-core.js';
 import { SyntheticJsonTransport } from '../src/cloudflare/transport.js';
 const ids = ['11111111-1111-4111-8111-111111111111','22222222-2222-4222-8222-222222222222','33333333-3333-4333-8333-333333333333','44444444-4444-4444-8444-444444444444'];
 const config = {deploymentId:'test-deployment',canvasOrigin:'https://school.instructure.com',canvasUserId:1234,assignmentsDbId:ids[0]!,assignmentsDsId:ids[1]!,coursesDbId:ids[2]!,coursesDsId:ids[3]!};
@@ -47,6 +48,27 @@ test('Notion validates real IDs and restricts configured database/data-source ta
   await assert.rejects(n.client.pages.retrieve({page_id:'dummy-id'}));
   await assert.rejects(n.client.pages.update({page_id:ids[0],properties:{Course:{relation:[{id:'dummy-id'}]}}}));
   assert.equal(calls,1);
+});
+test('Details preflight matches the serialized append limit including the position envelope', async () => {
+  const profile = await createRuntimeProfile(config);
+  const after = { type: 'after_block', after_block: { id: profile.assignmentsDbId } };
+  const start = { type: 'start' };
+  const text = { content: '' };
+  const children = [{ object: 'block', type: 'paragraph', paragraph: { rich_text: [{ type: 'text', text }] } }];
+  const size = (position: typeof after | typeof start) => Buffer.byteLength(JSON.stringify({ children, position }));
+  text.content = 'a'.repeat(65_536 - size(after));
+  assertConfiguredNotionAppendFits(children, after);
+
+  let sentBytes = 0;
+  const provider = createNotionProvider(profile, { notionAccessToken: 'fake' }, opts(async (_, init) => {
+    sentBytes = Buffer.byteLength(String(init?.body));
+    return Response.json({ results: [], has_more: false, next_cursor: null });
+  }));
+  await provider.client.blocks.children.append({ block_id: profile.assignmentsDbId, children, position: after });
+  assert.equal(sentBytes, 65_536);
+  text.content += 'a';
+  assert.throws(() => assertConfiguredNotionAppendFits(children, after));
+  assertConfiguredNotionAppendFits(children, start);
 });
 test('configured transport retains budget/body/redirect/timeout and uncertainty fences',async()=>{
   const p=await createRuntimeProfile(config);
