@@ -15,7 +15,7 @@ export interface CompactTerminal {
   receiptDigest: string;
   rootDigest: string;
   /** Explicit audited supersession; never a successful receipt for the old GET. */
-  resolution?: {kind:'initial-identity-read-reconciled'|'source-list-read-reconciled'|'course-read-reconciled'|'new-assignment-read-reconciled';auditDigest:string};
+  resolution?: {kind:'initial-identity-read-reconciled'|'source-list-read-reconciled'|'source-list-read-retry-authorized'|'course-read-reconciled'|'new-assignment-read-reconciled';auditDigest:string};
 }
 export interface CompactActive {
   generation: number;

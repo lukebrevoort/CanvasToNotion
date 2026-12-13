@@ -71,7 +71,7 @@ const sameReference = (a: CompactReadinessReference, b: CompactReadinessReferenc
 function terminal(value: CompactTerminal, context?: RuntimeProfile): CompactTerminal {
   if (!Number.isSafeInteger(value.generation) || value.generation < 0 || !validId(value.triggerId, context) ||
       !hash(value.planDigest) || !hash(value.receiptDigest) || !hash(value.rootDigest)) fail("invalid");
-  if(value.resolution!==undefined&&(!context||!value.resolution||Object.keys(value.resolution).sort().join(',')!=='auditDigest,kind'||!['initial-identity-read-reconciled','source-list-read-reconciled','course-read-reconciled','new-assignment-read-reconciled'].includes(value.resolution.kind)||value.resolution.kind==='initial-identity-read-reconciled'&&value.generation!==0||!hash(value.resolution.auditDigest)))fail('invalid');
+  if(value.resolution!==undefined&&(!context||!value.resolution||Object.keys(value.resolution).sort().join(',')!=='auditDigest,kind'||!['initial-identity-read-reconciled','source-list-read-reconciled','source-list-read-retry-authorized','course-read-reconciled','new-assignment-read-reconciled'].includes(value.resolution.kind)||value.resolution.kind==='initial-identity-read-reconciled'&&value.generation!==0||!hash(value.resolution.auditDigest)))fail('invalid');
   return { generation: value.generation, triggerId: value.triggerId, planDigest: value.planDigest,
     receiptDigest: value.receiptDigest, rootDigest: value.rootDigest,
     ...(value.resolution?{resolution:{kind:value.resolution.kind,auditDigest:value.resolution.auditDigest}}:{}) };
