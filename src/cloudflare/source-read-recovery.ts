@@ -48,6 +48,48 @@ export async function prepareSourceReadRecoveryPlan(storage:SourceReadRecoverySt
  Object.freeze(result.request);Object.freeze(result.evidenceDigests);return Object.freeze(result);
 }
 const capabilities=new WeakMap<object,{storage:DurableSqlStorage;fingerprint:string;verify:()=>Promise<void>;generation:number;expected:{cycleId:string;revision:number}}>();
+/** Explicit owner-authorized supersession of a completed, failed recovery GET.
+ * No provider calls or credential changes. The next ordinary admitted wake owns
+ * refresh and acquisition. Preserve both failed attempts; never acknowledge them
+ * as successful and never admit Notion, observation, or unsettled requests here.
+ * Caller must exclusively serialize control and recurring work. */
+export async function authorizeFailedSourceReadRetry(storage:SourceReadRecoveryStorage,profile:RuntimeProfile,context:InitialIdentityRecoveryContext,input:{failedPlanDigest:string;authorizationReference:string;now:number}){
+ if(!hex(input.failedPlanDigest)||!/^CF_[A-Za-z0-9_.:-]{1,160}$/.test(input.authorizationReference)||!integer(input.now)||input.now>Number.MAX_SAFE_INTEGER-5000)fail();
+ const saved=(name:string)=>{const rows=storage.sql.exec<{document:string}>(`SELECT document FROM ${TABLE} WHERE plan_digest=? AND name=?`,input.failedPlanDigest,name).toArray();if(rows.length!==1)fail();return rows[0]!.document;};
+ const claimJson=saved('claim'),resultJson=saved('result'),claim=JSON.parse(claimJson),result=JSON.parse(resultJson);
+ const diagnostic=result.diagnostic;
+ if(claim.phase!=='claimed'||claim.originalOutcome!=='unresolved'||claim.plan?.planDigest!==input.failedPlanDigest||result.phase!=='failed'||result.originalOutcome!=='unresolved'||result.horizonExpired!==true||
+ !same(diagnostic,{requestsUsed:1,requestsCompleted:1,requestsActive:0,unresolved:true,firstFailure:{code:'response',operationKind:'read',httpStatusClass:4}}))fail();
+ const original=Object.fromEntries(Object.keys(names).map(k=>[k,saved(k)])),current=capture(storage),source=JSON.parse(current.source!),oldSource=JSON.parse(original.source!);
+ if(!same({...current,source:original.source},original)||!same(source,{...oldSource,revision:oldSource.revision+1})||source.status!=='reading')fail();
+ // Validate the original authority with its exact retained checkpoint, while
+ // reading current canonical rows and actual alarm/claims. No evidence edits.
+ const overlay:SourceReadRecoveryStorage={...storage,sql:{exec(query,...params){
+  const entry=Object.entries(names).find(([,table])=>query===`SELECT document FROM ${table} WHERE slot=1`);
+  if(entry)return {toArray:()=>[{document:original[entry[0]]}] as any};
+  return storage.sql.exec(query,...params);
+ }},transactionSync:f=>storage.transactionSync(f),sync:()=>storage.sync(),get:k=>storage.get(k),getAlarm:()=>storage.getAlarm()};
+ const plan=await prepareSourceReadRecoveryPlan(overlay,profile,context);
+ if(!same(plan,claim.plan))fail();
+ const rows=canonicalRows(storage),s=JSON.parse(current.runtime!),j=JSON.parse(current.journal!),g=JSON.parse(current.gate!),w=JSON.parse(current.wake!);
+ const nextSource={...source,status:'ready',revision:source.revision+1};
+ const audit={version:1,kind:'source-list-read-retry-authorized',originalOutcome:'unresolved',authorizationReference:input.authorizationReference,authorizedAt:input.now,failedPlanDigest:input.failedPlanDigest,claim:claimJson,result:resultJson,original,current};
+ const auditJson=stable(audit),auditDigest=await hash(auditJson);
+ if(new TextEncoder().encode(auditJson).length>1_900_000)fail();
+ const summary={generation:s.revision,triggerId:j.active.triggerId,planDigest:j.active.planDigest,receiptDigest:await hash(stable({auditDigest,originalOutcome:'unresolved'})),resolution:{kind:'source-list-read-retry-authorized',auditDigest}};
+ const terminal={...summary,rootDigest:await hash(stable({schema:'configured-source-list-read-retry-v1',previousRoot:j.rootDigest,terminal:summary}))};
+ const revision=s.revision+1,receiptId=`CF_source_retry_${auditDigest}`;
+ const writes={source:nextSource,runtime:{...s,revision,receiptId,source:nextSource},journal:{...j,generation:revision,rootDigest:terminal.rootDigest,latestTerminal:terminal,active:null},gate:{...g,generation:revision,phase:'ready',active:null,ready:{reference:{...g.ready.reference,cursorId:`CF_runtime_${revision}`,journalGeneration:revision,journalRootDigest:terminal.rootDigest},terminal,receiptId}},wake:{...w,revision,phase:'ready',dueAt:input.now+5000}};
+ if(await storage.getAlarm()!==null)fail();
+ storage.transactionSync(()=>{
+  if(!same(capture(storage),current)||canonicalRows(storage)!==rows||saved('claim')!==claimJson||saved('result')!==resultJson)fail();
+  storage.sql.exec('CREATE TABLE IF NOT EXISTS source_failed_read_retry_v1 (plan_digest TEXT PRIMARY KEY, document TEXT NOT NULL)');
+  storage.sql.exec('INSERT INTO source_failed_read_retry_v1 VALUES (?,?)',input.failedPlanDigest,auditJson);
+  for(const[key,value]of Object.entries(writes))storage.sql.exec(`UPDATE ${names[key as keyof typeof names]} SET document=? WHERE slot=1`,JSON.stringify(value));
+ });
+ await storage.sync();
+ return {auditDigest,runtimeRevision:revision,sourceRevision:nextSource.revision,dueAt:input.now+5000};
+}
 export async function consumeSourceReadRecoveryContext(context:object,storage:DurableSqlStorage,profile:RuntimeProfile){const c=capabilities.get(context);if(!c||c.storage!==storage||c.fingerprint!==profile.fingerprint)fail();capabilities.delete(context);await c!.verify();return{verify:c!.verify,generation:c!.generation,expected:c!.expected};}
 export async function executeSourceReadRecovery(storage:SourceReadRecoveryStorage,profile:RuntimeProfile,context:InitialIdentityRecoveryContext,owner:ConfiguredCredentialOwner,input:{planDigest:string;authorizationReference:string},options:{fetch:typeof fetch;now:()=>number;dependencies:StoreDependencies;assertAuthorized?:()=>void}){
  if(!hex(input.planDigest)||!/^CF_[A-Za-z0-9_.:-]{1,160}$/.test(input.authorizationReference))fail();
