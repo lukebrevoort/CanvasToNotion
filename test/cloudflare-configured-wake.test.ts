@@ -27,12 +27,12 @@ test('failed pre-arm never claims or executes; interrupted work is never replaye
     assert.equal(f.effects(),0);assert.equal((await f.driver.inspect())?.phase,'running');
   }finally{f.db.close();}
 });
-test('early delivery rearms exact due time, and successful finalization waits sixty minutes without catch-up bursts',async()=>{
+test('early delivery rearms exact due time, and successful finalization waits two hours without catch-up bursts',async()=>{
   const f=await fixture();try{
     let armed=0;const alarm={setAlarm:async(t:number)=>{armed=t;}};
     f.setNow(99000);assert.equal(await deliverConfiguredAlarm(f.driver,alarm,f.owner),'early');assert.equal(armed,100000);assert.equal(f.effects(),0);
     for(let stage=0;stage<5;stage++){f.setNow((await f.driver.inspect())!.dueAt);assert.equal(await deliverConfiguredAlarm(f.driver,alarm,f.owner),'advanced');}
-    const wake=(await f.driver.inspect())!;assert.equal(wake.stage,'next-cycle');assert.equal(wake.dueAt,3830000);assert.equal(armed,wake.dueAt);assert.equal(f.effects(),5);
+    const wake=(await f.driver.inspect())!;assert.equal(wake.stage,'next-cycle');assert.equal(wake.dueAt,7430000);assert.equal(armed,wake.dueAt);assert.equal(f.effects(),5);
   }finally{f.db.close();}
 });
 
@@ -68,14 +68,14 @@ test('Notion continuation budget survives restart and early alarm cannot burst',
  }finally{f.db.close();}
 });
 
-test('persisted fifteen-minute successor survives reconstruction and early delivery; only later finalization adopts hourly idle',async()=>{
+for (const previousIdleMinutes of [15, 60]) test(`persisted ${previousIdleMinutes}-minute successor survives reconstruction and early delivery; only later finalization adopts two-hour idle`,async()=>{
  const f=await fixture();try{
-  const completedAt=Date.parse('2026-11-04T20:00:33Z'),dueAt=Date.parse('2026-11-04T20:15:33Z');
+  const completedAt=Date.parse('2026-11-04T20:00:33Z'),dueAt=completedAt+previousIdleMinutes*60_000;
   const legacy={...(await f.driver.inspect())!,revision:5,stage:'next-cycle' as const,dueAt};
   const document=JSON.stringify(legacy);
   f.db.prepare('UPDATE configured_wake_v1 SET document=? WHERE slot=1').run(document);
   const restored=new ConfiguredWakeDriver(f.storage,f.p);
-  assert.equal(legacy.dueAt-completedAt,15*60000);
+  assert.equal(legacy.dueAt-completedAt,previousIdleMinutes*60_000);
   assert.deepEqual(await restored.inspect(),legacy);
   let armed=0;const alarms={setAlarm:async(at:number)=>{armed=at;}};
   f.setNow(dueAt-1);
@@ -89,6 +89,6 @@ test('persisted fifteen-minute successor survives reconstruction and early deliv
   }
   const finalization=(await restored.inspect())!;assert.equal(finalization.stage,'finalization');
   f.setNow(finalization.dueAt);await deliverConfiguredAlarm(restored,alarms,f.owner);
-  assert.equal((await restored.inspect())!.dueAt,finalization.dueAt+60*60000);
+  assert.equal((await restored.inspect())!.dueAt,finalization.dueAt+120*60_000);
  }finally{f.db.close();}
 });

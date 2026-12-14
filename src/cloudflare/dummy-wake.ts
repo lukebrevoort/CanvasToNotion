@@ -3,7 +3,7 @@ import { assertRuntimeNamespace } from './runtime-namespace.js';
 import type { DurableSqlStorage } from './sqlite-storage.js';
 
 // User-approved configured idle cadence; synthetic fixtures retain their policy.
-export const CONFIGURED_POST_COMPLETION_IDLE_MS = 60 * 60_000;
+export const CONFIGURED_POST_COMPLETION_IDLE_MS = 120 * 60_000;
 
 export const DUMMY_STAGES = ['source', 'course', 'coverage', 'assignment', 'finalization', 'next-cycle'] as const;
 export type DummyStage = typeof DUMMY_STAGES[number];
